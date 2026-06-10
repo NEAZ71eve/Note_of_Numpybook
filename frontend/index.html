@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ResumeCopilot —— 智能求职辅助平台</title>
+  <link rel="stylesheet" href="https://unpkg.com/element-plus/dist/index.css" />
+  <style>
+    body { margin: 0; font-family: -apple-system, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f7fb; }
+    .app-header { background: linear-gradient(120deg, #3a63d1, #667eea); color: #fff; padding: 18px 28px; }
+    .app-title { font-size: 22px; font-weight: 600; }
+    .app-sub { font-size: 13px; opacity: .9; margin-top: 4px; }
+    .container { max-width: 1200px; margin: 24px auto; padding: 0 16px; }
+    .card-gap { margin-bottom: 16px; }
+    .tag-line { line-height: 28px; }
+    .chat-box { max-height: 480px; overflow-y: auto; background: #fafbfc; border: 1px solid #eaecef; border-radius: 8px; padding: 12px; }
+    .msg { margin-bottom: 12px; }
+    .msg .role { font-weight: 600; font-size: 12px; color: #3a63d1; }
+    .msg.user .role { color: #27ae60; }
+    .msg .content { white-space: pre-wrap; line-height: 1.6; margin-top: 4px; background: #fff; padding: 8px 12px; border-radius: 6px; border: 1px solid #eaecef; }
+    .msg.user .content { background: #ecf7ef; }
+    .score-row { display: flex; gap: 16px; flex-wrap: wrap; }
+    .score-card { flex: 1 1 140px; min-width: 140px; }
+    .report-block { background: #fafbfc; border: 1px solid #eaecef; border-radius: 8px; padding: 14px 16px; white-space: pre-wrap; font-size: 13px; line-height: 1.8; }
+    .mono { font-family: "SFMono-Regular", Menlo, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div class="app-header">
+      <div class="app-title">ResumeCopilot：基于 Agent Workflow + RAG 的智能求职辅助平台</div>
+      <div class="app-sub">面向数据开发 / 大数据 / AI 方向的求职者：JD 画像 → 简历定制优化 → 量化评测 → 模拟面试 → 自动复盘，全链路自动化。</div>
+    </div>
+
+    <div class="container">
+      <el-tabs v-model="activeTab">
+        <!-- ===== 1. 一键全流程 ===== -->
+        <el-tab-pane label="① 一键全流程 (LangGraph Workflow)" name="workflow">
+          <el-card class="card-gap" shadow="never">
+            <el-form label-position="top" size="default">
+              <el-form-item label="候选人 / 用户名">
+                <el-input v-model="wf.username" placeholder="demo_user" />
+              </el-form-item>
+              <el-form-item label="岗位 JD（粘贴职位描述或简要需求）">
+                <el-input v-model="wf.jd_text" type="textarea" :rows="5" placeholder="例如：数据开发实习生，熟悉 SQL / Hive / Spark，有数仓分层建模经验优先…" />
+              </el-form-item>
+              <el-form-item label="用户原始经历（校园/实习/项目经历，简述即可）">
+                <el-input v-model="wf.user_raw_experience" type="textarea" :rows="5" placeholder="例如：某大学计算机专业，参与过校园大数据项目，负责 Hive 数仓建模…" />
+              </el-form-item>
+              <el-form-item>
+                <el-checkbox v-model="wf.run_interview">跑完简历后自动进行模拟面试（演示模式，Llama 会自动扮演候选人）</el-checkbox>
+              </el-form-item>
+              <el-button type="primary" :loading="wf.loading" @click="runWorkflow">▶ 启动全流程 (LangGraph)</el-button>
+              <el-button @click="loadSeed">📥 加载演示数据</el-button>
+            </el-form>
+          </el-card>
+
+          <el-card class="card-gap" shadow="never" v-if="wf.log.length">
+            <template #header><b>🔁 执行日志 (LangGraph)</b></template>
+            <div class="report-block mono" style="max-height:220px; overflow-y:auto;">{{ wf.log.join('\n') }}</div>
+          </el-card>
+
+          <el-card class="card-gap" shadow="never" v-if="wf.jd_analysis && wf.jd_analysis.position_name">
+            <template #header><b>🧠 JD 结构化画像</b></template>
+            <div class="tag-line">岗位名称：<el-tag type="warning">{{ wf.jd_analysis.position_name }}</el-tag></div>
+            <div class="tag-line">硬技能：<el-tag v-for="s in wf.jd_analysis.hard_skills" :key="s" style="margin:2px;">{{ s }}</el-tag></div>
+            <div class="tag-line">关键词：<el-tag v-for="s in wf.jd_analysis.keywords" :key="s" type="success" style="margin:2px;">{{ s }}</el-tag></div>
+            <div class="tag-line">考察重点：<el-tag v-for="s in wf.jd_analysis.focus_points" :key="s" type="info" style="margin:2px;">{{ s }}</el-tag></div>
+          </el-card>
+
+          <el-card class="card-gap" shadow="never" v-if="wf.resume_text">
+            <template #header>
+              <b>📝 优化后的简历 (第 {{ wf.iteration }} 轮迭代) —— 得分 {{ wf.resume_score }}/100</b>
+            </template>
+            <div class="report-block mono">{{ wf.resume_text }}</div>
+            <el-divider />
+            <div class="report-block">{{ wf.resume_review }}</div>
+          </el-card>
+
+          <el-card class="card-gap" shadow="never" v-if="wf.interview_report && wf.interview_report.total_score">
+            <template #header><b>🎯 面试自动评测</b></template>
+            <div class="score-row">
+              <el-card class="score-card" shadow="never"><b>技术掌握</b><div style="font-size:22px;">{{ wf.interview_report.tech_score }}/100</div></el-card>
+              <el-card class="score-card" shadow="never"><b>项目表达</b><div style="font-size:22px;">{{ wf.interview_report.project_score }}/100</div></el-card>
+              <el-card class="score-card" shadow="never"><b>综合表达</b><div style="font-size:22px;">{{ wf.interview_report.express_score }}/100</div></el-card>
+              <el-card class="score-card" shadow="never"><b>综合</b><div style="font-size:22px;">{{ wf.interview_report.total_score }}/100</div></el-card>
+            </div>
+            <el-divider />
+            <div class="report-block mono">{{ wf.interview_report.full_report }}</div>
+          </el-card>
+
+          <el-card class="card-gap" shadow="never" v-if="wf.final_report">
+            <template #header><b>✅ 全流程复盘报告</b></template>
+            <div class="report-block mono">{{ wf.final_report }}</div>
+          </el-card>
+        </el-tab-pane>
+
+        <!-- ===== 2. 实时模拟面试 (WebSocket) ===== -->
+        <el-tab-pane label="② 实时模拟面试 (WebSocket)" name="interview">
+          <el-card class="card-gap" shadow="never">
+            <el-form label-position="top">
+              <el-form-item label="岗位名称">
+                <el-input v-model="iv.position_name" placeholder="数据开发实习生" />
+              </el-form-item>
+              <el-form-item label="JD / 简历（二选一粘贴即可，简历为空时系统会自动生成一份临时简历）">
+                <el-input v-model="iv.jd_text" type="textarea" :rows="4" placeholder="JD 描述..." />
+              </el-form-item>
+              <el-form-item label="候选人简历（可选）">
+                <el-input v-model="iv.resume_text" type="textarea" :rows="4" placeholder="可留空，系统会结合 JD 生成一份演示简历。" />
+              </el-form-item>
+              <el-form-item label="面试官风格">
+                <el-radio-group v-model="iv.mode">
+                  <el-radio value="normal">常规 / 友善</el-radio>
+                  <el-radio value="pressure">压力面 / 尖锐追问</el-radio>
+                </el-radio-group>
+              </el-form-item>
+              <el-form-item>
+                <el-button type="primary" :disabled="iv.session_id" @click="startInterview">🎙️ 开始面试</el-button>
+                <el-button type="danger" :disabled="!iv.session_id" @click="closeInterview">结束并生成复盘</el-button>
+              </el-form-item>
+            </el-form>
+          </el-card>
+
+          <el-card class="card-gap" shadow="never" v-if="iv.messages.length">
+            <template #header>
+              <b>💬 面试对话</b>
+              <span style="float:right; font-size:12px; color:#999;">Session ID: {{ iv.session_id }} | Stage: {{ iv.current_stage }}</span>
+            </template>
+            <div class="chat-box" ref="chatRef">
+              <div v-for="(m, idx) in iv.messages" :key="idx" class="msg" :class="{ user: m.role==='user' }">
+                <div class="role">{{ m.role === 'user' ? '候选人 (我)' : '面试官' }} · <span style="color:#999;">{{ m.stage || '-' }}</span></div>
+                <div class="content">{{ m.content }}</div>
+              </div>
+            </div>
+            <el-input
+              v-model="iv.answer"
+              type="textarea"
+              :rows="2"
+              :disabled="!iv.session_id"
+              placeholder="在这里输入你的回答，回车发送 (Shift+Enter 换行)"
+              @keydown.enter.prevent="sendAnswer"
+              style="margin-top:12px;"
+            />
+          </el-card>
+
+          <el-card class="card-gap" shadow="never" v-if="iv.report && iv.report.total_score">
+            <template #header><b>📊 本次面试复盘报告</b></template>
+            <div class="score-row">
+              <el-card class="score-card" shadow="never"><b>技术掌握</b><div style="font-size:22px;">{{ iv.report.tech_score }}</div></el-card>
+              <el-card class="score-card" shadow="never"><b>项目表达</b><div style="font-size:22px;">{{ iv.report.project_score }}</div></el-card>
+              <el-card class="score-card" shadow="never"><b>综合表达</b><div style="font-size:22px;">{{ iv.report.express_score }}</div></el-card>
+              <el-card class="score-card" shadow="never"><b>综合</b><div style="font-size:22px;">{{ iv.report.total_score }}</div></el-card>
+            </div>
+            <el-divider />
+            <div class="report-block mono">{{ iv.report.full_report }}</div>
+          </el-card>
+        </el-tab-pane>
+
+        <!-- ===== 3. 简历 / 面试历史 ===== -->
+        <el-tab-pane label="③ 简历 / 面试历史记录" name="history">
+          <el-row :gutter="16">
+            <el-col :span="12">
+              <el-card shadow="never">
+                <template #header><b>📝 简历历史</b></template>
+                <el-table :data="hist.resumes" size="small">
+                  <el-table-column prop="id" label="ID" width="60" />
+                  <el-table-column prop="position_name" label="岗位" />
+                  <el-table-column prop="score" label="得分" width="80" />
+                  <el-table-column prop="iteration" label="迭代" width="80" />
+                  <el-table-column prop="create_time" label="时间" width="170" />
+                </el-table>
+                <el-button style="margin-top:12px;" @click="loadResumes">刷新</el-button>
+              </el-card>
+            </el-col>
+            <el-col :span="12">
+              <el-card shadow="never">
+                <template #header><b>🎙️ 面试历史</b></template>
+                <el-table :data="hist.interviews" size="small">
+                  <el-table-column prop="id" label="ID" width="60" />
+                  <el-table-column prop="position_name" label="岗位" />
+                  <el-table-column prop="mode" label="模式" width="100" />
+                  <el-table-column prop="end_time" label="是否结束" width="100" />
+                </el-table>
+                <el-button style="margin-top:12px;" @click="loadInterviews">刷新</el-button>
+              </el-card>
+            </el-col>
+          </el-row>
+        </el-tab-pane>
+
+        <!-- ===== 4. 系统信息 & 架构图 ===== -->
+        <el-tab-pane label="④ 系统信息 / 架构图" name="info">
+          <el-card class="card-gap" shadow="never">
+            <template #header><b>🧩 系统信息</b></template>
+            <el-descriptions :column="1" border>
+              <el-descriptions-item label="名称">ResumeCopilot</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ info.version }}</el-descriptions-item>
+              <el-descriptions-item label="RAG 简历样本数">{{ info.rag_counts?.resume_samples }}</el-descriptions-item>
+              <el-descriptions-item label="RAG 面试题数">{{ info.rag_counts?.interview_questions }}</el-descriptions-item>
+              <el-descriptions-item label="简历及格阈值">{{ info.score_threshold }}/100</el-descriptions-item>
+              <el-descriptions-item label="最大迭代次数">{{ info.max_iterations }}</el-descriptions-item>
+            </el-descriptions>
+          </el-card>
+          <el-card class="card-gap" shadow="never">
+            <template #header><b>🔀 LangGraph 工作流图 (Mermaid)</b></template>
+            <pre class="report-block mono">{{ info.graph }}</pre>
+          </el-card>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+  <script src="https://unpkg.com/element-plus"></script>
+  <script>
+    const { createApp, reactive, ref, onMounted, nextTick } = Vue;
+
+    const API_BASE = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
+      ? 'http://localhost:8000'
+      : (location.protocol + '//' + location.hostname + ':8000');
+
+    const app = createApp({
+      setup() {
+        const activeTab = ref('workflow');
+        const chatRef = ref(null);
+
+        const wf = reactive({
+          username: 'demo_user',
+          jd_text: '',
+          user_raw_experience: '',
+          run_interview: true,
+          loading: false,
+          resume_text: '',
+          resume_score: 0,
+          resume_review: '',
+          iteration: 1,
+          jd_analysis: {},
+          interview_report: null,
+          final_report: '',
+          log: [],
+        });
+
+        const iv = reactive({
+          position_name: '数据开发实习生',
+          jd_text: '',
+          resume_text: '',
+          mode: 'normal',
+          session_id: null,
+          current_stage: '',
+          messages: [],
+          answer: '',
+          report: null,
+        });
+
+        const hist = reactive({
+          resumes: [],
+          interviews: [],
+        });
+
+        const info = reactive({
+          version: '-',
+          rag_counts: {},
+          score_threshold: 0,
+          max_iterations: 0,
+          graph: '',
+        });
+
+        let ws = null;
+
+        async function api(path, options) {
+          const resp = await fetch(API_BASE + path, { headers: { 'Content-Type': 'application/json' }, ...options });
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return await resp.json();
+        }
+
+        function loadSeed() {
+          wf.jd_text = '数据开发实习生：\n1. 熟悉 SQL / Hive / Spark，具备数仓分层建模经验；\n2. 有实时计算 Flink / Kafka 经验优先；\n3. 具备良好的数据敏感度与沟通能力，能独立完成指标开发。';
+          wf.user_raw_experience = '某大学计算机专业，参与交通大数据项目，负责数仓建模，使用 Hive 和 Spark，对 SQL 调优有一定了解。';
+        }
+
+        async function runWorkflow() {
+          if (!wf.jd_text || !wf.user_raw_experience) {
+            ElementPlus.ElMessage.warning('请填写 JD 与原始经历');
+            return;
+          }
+          wf.loading = true;
+          wf.log = ['▶ 任务开始'];
+          try {
+            const r = await api('/api/workflow/run', {
+              method: 'POST',
+              body: JSON.stringify({
+                username: wf.username,
+                jd_text: wf.jd_text,
+                user_raw_experience: wf.user_raw_experience,
+                position_name: null,
+                run_interview: wf.run_interview,
+              }),
+            });
+            wf.jd_analysis = r.jd_analysis || {};
+            wf.resume_text = r.resume_text || '';
+            wf.resume_score = r.resume_score || 0;
+            wf.resume_review = r.resume_review || '';
+            wf.iteration = r.iteration || 1;
+            wf.interview_report = r.interview_report || null;
+            wf.final_report = r.final_report || '';
+            wf.log = r.log || [];
+            ElementPlus.ElMessage.success('全流程完成');
+          } catch (e) {
+            ElementPlus.ElMessage.error('执行失败: ' + e.message);
+          } finally {
+            wf.loading = false;
+          }
+        }
+
+        function wsConnectIfNeeded() {
+          if (ws && ws.readyState <= 1) return;
+          const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const host = location.hostname + (location.hostname === 'localhost' || location.hostname === '127.0.0.1' ? ':8000' : ':8000');
+          ws = new WebSocket(wsProto + '//' + host + '/ws/interview');
+          ws.onmessage = (evt) => {
+            const msg = JSON.parse(evt.data);
+            if (msg.type === 'question') {
+              iv.messages.push({ role: 'assistant', stage: msg.stage, content: msg.content });
+              iv.current_stage = msg.stage;
+              iv.session_id = msg.session_id;
+              scrollChat();
+              if (msg.finished) {
+                ElementPlus.ElMessage.info('面试官自动结束面试，正在生成复盘报告…');
+              }
+            } else if (msg.type === 'report') {
+              iv.report = msg.report;
+              ElementPlus.ElMessage.success('复盘报告已生成');
+              iv.session_id = null;
+            } else if (msg.type === 'error') {
+              ElementPlus.ElMessage.error(msg.message);
+            }
+          };
+          ws.onclose = () => { iv.session_id = null; };
+        }
+
+        function startInterview() {
+          if (!iv.jd_text) { ElementPlus.ElMessage.warning('请填写 JD'); return; }
+          wsConnectIfNeeded();
+          iv.messages = [];
+          iv.report = null;
+          iv.current_stage = 'opening';
+          const send = () => ws.send(JSON.stringify({
+            type: 'start', position_name: iv.position_name,
+            jd_text: iv.jd_text, resume_text: iv.resume_text, mode: iv.mode,
+          }));
+          if (ws.readyState === WebSocket.OPEN) send();
+          else ws.onopen = send;
+        }
+
+        function sendAnswer() {
+          if (!iv.session_id || !iv.answer.trim()) return;
+          iv.messages.push({ role: 'user', stage: iv.current_stage, content: iv.answer.trim() });
+          ws.send(JSON.stringify({ type: 'answer', session_id: iv.session_id, content: iv.answer.trim() }));
+          iv.answer = '';
+          scrollChat();
+        }
+
+        function closeInterview() {
+          if (!iv.session_id) return;
+          ws.send(JSON.stringify({ type: 'close', session_id: iv.session_id }));
+        }
+
+        function scrollChat() {
+          nextTick(() => { if (chatRef.value) chatRef.value.scrollTop = chatRef.value.scrollHeight; });
+        }
+
+        async function loadResumes() {
+          hist.resumes = await api('/api/resume/list?limit=50') || [];
+        }
+        async function loadInterviews() {
+          hist.interviews = await api('/api/interview/list?limit=50') || [];
+        }
+        async function loadInfo() {
+          const r = await api('/api/info');
+          Object.assign(info, r);
+        }
+
+        onMounted(async () => {
+          try { await loadInfo(); } catch (e) {}
+          try { await loadResumes(); await loadInterviews(); } catch (e) {}
+        });
+
+        return { activeTab, wf, iv, hist, info, chatRef, runWorkflow, loadSeed, startInterview, sendAnswer, closeInterview, loadResumes, loadInterviews };
+      }
+    });
+
+    app.use(ElementPlus);
+    app.mount('#app');
+  </script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: resumecopilot-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_ENV=docker
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
+      - DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+      - DEEPSEEK_MODEL=deepseek-chat
+      - MYSQL_HOST=mysql
+      - MYSQL_PORT=3306
+      - MYSQL_USER=root
+      - MYSQL_PASSWORD=resumecopilot
+      - MYSQL_DATABASE=resumecopilot
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - CHROMA_PERSIST_DIR=/app/data/chroma
+    volumes:
+      - ./data/chroma:/app/data/chroma
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - resumecopilot-net
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8.0
+    container_name: resumecopilot-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: resumecopilot
+      MYSQL_DATABASE: resumecopilot
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - resumecopilot-net
+    command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: resumecopilot-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - resumecopilot-net
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: resumecopilot-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+    networks:
+      - resumecopilot-net
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  redis-data:
+
+networks:
+  resumecopilot-net:
+    driver: bridge
